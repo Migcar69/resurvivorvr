@@ -7,6 +7,8 @@ you look, aim and shoot with your hand. Story, enemies, damage and rules are the
 > A fan project, not affiliated with or endorsed by Capcom. "Resident Evil" is a trademark of its respective owners.
 > This repository does **not** contain the game or any part of it.
 
+☕ **Enjoying this mod?** If you'd like to say thanks, you can buy me a coffee on [Ko-fi](https://ko-fi.com/migcar69). Every coffee keeps the next PS1 game coming to VR. Thank you!
+
 ## Requirements
 
 - **Your own copy of the game**: Resident Evil Survivor, **American release (SLUS-01087)**, as a `.cue` + `.bin` disc
