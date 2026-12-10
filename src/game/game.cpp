@@ -554,6 +554,9 @@ bool eye_xz(float &x, float &z) {
     return true;
 }
 bool in_control() { return control_fresh(); }
+// The game's HUD flag: 0 also while a message is shown in the 3D view ("This is a used projector..."), which waits
+// for GunCon B
+bool hud_flag() { return read8(HUD_ON) != 0; }
 bool scripted_pov() { return scripted_pov_now && M.cycles - last_view_cycles < (u64)CYCLES_PER_FRAME * 20; }
 void set_body_heading(bool on, float yaw) {
     body_on = on;

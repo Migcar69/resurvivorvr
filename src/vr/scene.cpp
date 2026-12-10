@@ -1,5 +1,6 @@
 // 3D scene renderer for captured PS1 primitives (see scene.h).
 #include "scene.h"
+#include "texpack.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -22,6 +23,8 @@ struct Vtx {
     uint8_t r, g, b, a;
     uint32_t attr[4];
     float depth_bias;  // pulls the fragment depth (only) towards the eye: later-drawn coplanar surfaces win
+    uint32_t hd[4];    // texture pack picture (hd_attrs): x | y << 16 in the atlas, slice | on << 8 | scale (8.8) << 16,
+                       // texel offset of the page in the upload (u | v << 16, signed), upload size (texels w | h << 16)
 };
 
 struct Batch {
@@ -144,15 +147,17 @@ const char *shader_src = R"(
 cbuffer C : register(b0) { row_major float4x4 mvp; uint draw_pass; uint srgb; uint fog_on; uint pad0;
                             float4 fog_color; float fog_start; float fog_end; float2 pad1; };
 Texture2D<uint> vram : register(t0);
-struct VSIn { float3 pos : POSITION; float2 uv : TEXCOORD0; float4 col : COLOR; uint4 attr : TEXCOORD1; float bias : TEXCOORD2; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; nointerpolation uint4 attr : TEXCOORD1; float fog : TEXCOORD2; };
+Texture2DArray<float4> hdtex : register(t1);
+SamplerState hds : register(s0);
+struct VSIn { float3 pos : POSITION; float2 uv : TEXCOORD0; float4 col : COLOR; uint4 attr : TEXCOORD1; float bias : TEXCOORD2; uint4 hd : TEXCOORD3; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; nointerpolation uint4 attr : TEXCOORD1; float fog : TEXCOORD2; nointerpolation uint4 hd : TEXCOORD3; };
 VSOut vs_main(VSIn i) {
     VSOut o;
     o.pos = mul(mvp, float4(i.pos, 1));
     // depth-only offset towards the eye of i.bias metres (near plane 3 cm: ndc shift = n d / z^2): the visible
     // position is unchanged
     o.pos.z -= i.bias * 0.03 / max(o.pos.w, 0.05);
-    o.uv = i.uv; o.col = i.col; o.attr = i.attr;
+    o.uv = i.uv; o.col = i.col; o.attr = i.attr; o.hd = i.hd;
     float f = fog_on ? saturate((length(i.pos.xz) - fog_start) / (fog_end - fog_start)) : 0;
     o.fog = f * f * (3 - 2 * f);
     return o;
@@ -164,6 +169,27 @@ float4 ps_main(VSOut i) : SV_Target {
     bool textured = (a >> 22) & 1, raw = (a >> 23) & 1, semi = (a >> 24) & 1;
     float3 rgb = i.col.rgb;
     bool stp = true;
+    // texture pack picture: its pixel coordinates (gradients taken before any branch)
+    float hscale = (i.hd.y >> 16) / 256.0;
+    float2 hoff = float2((int)(i.hd.z << 16) >> 16, (int)i.hd.z >> 16);
+    float2 huv = (i.uv + hoff) * hscale;
+    float2 hdx = ddx(huv), hdy = ddy(huv);
+    bool hd_on = textured && ((i.hd.y >> 8) & 1);
+    float4 hdc = 0;
+    if (hd_on) {
+        // inside the primitive's own texels (an upload holds many pictures side by side) and the picture, half a
+        // texel of the mip level in use away from the edges
+        uint lim0 = i.attr.w;
+        float lod = clamp(log2(max(max(length(hdx), length(hdy)), 1e-6)), 0, 5);
+        float m = 0.5 * exp2(ceil(lod));
+        float2 lo = (float2(lim0 & 255, (lim0 >> 8) & 255) + hoff) * hscale;
+        float2 hi = (float2(((lim0 >> 16) & 255) + 1, (lim0 >> 24) + 1) + hoff) * hscale;
+        lo = max(lo, 0) + m;
+        hi = min(hi, float2(i.hd.w & 65535, i.hd.w >> 16) * hscale) - m;
+        float2 c = clamp(huv, min(lo, (lo + hi) * 0.5), max(hi, (lo + hi) * 0.5));
+        float2 base = float2(i.hd.x & 65535, i.hd.x >> 16);
+        hdc = hdtex.SampleGrad(hds, float3((base + c) / 2048.0, i.hd.y & 255), hdx / 2048.0, hdy / 2048.0);
+    }
     if (textured) {
         int u = (int)floor(i.uv.x + 0.001), v = (int)floor(i.uv.y + 0.001);
         uint lim = i.attr.w;
@@ -187,9 +213,18 @@ float4 ps_main(VSOut i) : SV_Target {
         } else {
             texel = fetch(tx + u, ty + v);
         }
-        if (texel == 0) discard;
-        stp = (texel >> 15) & 1;
-        float3 t = float3(texel & 31, (texel >> 5) & 31, (texel >> 10) & 31) / 31.0;
+        float3 t;
+        if (hd_on) {  // the picture's colour and outline; semi-transparency from the game's own texel
+            // (Beetle's alpha: 0 transparent, 127 a texel with the semi-transparency bit, 255 opaque; the heart
+            // monitor's black, 127, hides all of its green but the line)
+            if (hdc.a < 0.25) discard;
+            t = hdc.rgb / hdc.a;
+            stp = texel != 0 && ((texel >> 15) & 1);
+        } else {
+            if (texel == 0) discard;
+            stp = (texel >> 15) & 1;
+            t = float3(texel & 31, (texel >> 5) & 31, (texel >> 10) & 31) / 31.0;
+        }
         rgb = raw ? t : saturate(t * i.col.rgb * (255.0 / 128.0));
     }
     bool is_semi = semi && stp;
@@ -223,8 +258,9 @@ bool make_shaders() {
         {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_UINT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_UINT, 0, 44, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
-    dev->CreateInputLayout(el, 5, vsb->GetBufferPointer(), vsb->GetBufferSize(), &layout);
+    dev->CreateInputLayout(el, 6, vsb->GetBufferPointer(), vsb->GetBufferSize(), &layout);
     return true;
 }
 
@@ -326,6 +362,75 @@ void prim_attrs(const CapPrim &p, uint32_t attr[4]) {
     attr[3] = (uint32_t)umin | ((uint32_t)vmin << 8) | ((uint32_t)umax << 16) | ((uint32_t)vmax << 24);
 }
 
+// ---- texture pack: which upload a primitive's texels come from, and its picture
+const std::vector<psx::TexUpload> *cur_ups = nullptr;
+const uint16_t *cur_vram = nullptr;
+std::vector<uint16_t> up_grid[16][32];  // uploads over each 32x32-word cell of VRAM (indices, oldest first)
+std::unordered_map<uint32_t, uint32_t> pal_crcs;  // (clut | depth << 16) -> CRC of its 16 / 256 entries
+void hd_frame(const CapFrame &fr, const uint16_t *vram) {
+    cur_ups = &fr.tex_uploads, cur_vram = vram;
+    for (auto &row : up_grid)
+        for (auto &c : row) c.clear();
+    pal_crcs.clear();
+    for (size_t i = 0; i < fr.tex_uploads.size(); i++) {
+        const psx::TexUpload &t = fr.tex_uploads[i];
+        if (t.h <= 1) continue;
+        for (int cy = t.y / 32; cy <= (t.y + t.h - 1) / 32 && cy < 16; cy++)
+            for (int cx = t.x / 32; cx <= (t.x + t.w - 1) / 32 && cx < 32; cx++) up_grid[cy][cx].push_back((uint16_t)i);
+    }
+}
+void hd_attrs(const CapPrim &p, const uint32_t attr[4], uint32_t hd[4]) {
+    hd[0] = hd[1] = hd[2] = hd[3] = 0;
+    if (!p.textured || p.baked || p.tw || !cur_ups || !texpack::enabled()) return;
+    int depth = (attr[0] >> 20) & 3;
+    int ppp = depth == 0 ? 4 : depth == 1 ? 2 : 1;
+    int tx = attr[0] & 1023, ty = (attr[0] >> 10) & 511;
+    int umin = attr[3] & 255, vmin = (attr[3] >> 8) & 255, umax = (attr[3] >> 16) & 255, vmax = attr[3] >> 24;
+    int x0 = tx + umin / ppp, x1 = tx + umax / ppp, y0 = ty + vmin, y1 = ty + vmax;
+    if (x1 >= 1024 || y1 >= 512) return;
+    const psx::TexUpload *up = nullptr;
+    const auto &cell = up_grid[y0 / 32][x0 / 32];
+    for (size_t k = cell.size(); k-- > 0;) {
+        const psx::TexUpload &t = (*cur_ups)[cell[k]];
+        if (t.x <= x0 && x1 < t.x + t.w && t.y <= y0 && y1 < t.y + t.h) { up = &t; break; }
+    }
+    static int dbg_box[4] = {-1, 0, 0, 0};  // development: PSXVR_HDDBG=x0,y0,x1,y1 (screen): the primitives there
+    if (dbg_box[0] == -1) {
+        dbg_box[0] = -2;
+        if (const char *e = getenv("PSXVR_HDDBG")) sscanf(e, "%d,%d,%d,%d", &dbg_box[0], &dbg_box[1], &dbg_box[2], &dbg_box[3]);
+    }
+    if (dbg_box[0] >= 0 && p.v[0].sx >= dbg_box[0] && p.v[0].sy >= dbg_box[1] && p.v[0].sx <= dbg_box[2] &&
+        p.v[0].sy <= dbg_box[3])
+        printf("HDDBG kind %d nv %d tp %03x clut %04x semi %d raw %d uv %d,%d-%d,%d xy %d,%d up %d,%d %dx%d %08x\n", p.kind,
+               p.nv, p.tpage & 0x1ff, p.clut, p.semi, p.raw, umin, vmin, umax, vmax, p.v[0].sx, p.v[0].sy, up ? up->x : -1,
+               up ? up->y : -1, up ? up->w : 0, up ? up->h : 0, up ? up->crc : 0);
+    if (!up) { st.hd_none++; return; }
+    uint32_t pal = 0;
+    if (depth < 2) {
+        int cx = attr[1] & 1023, cy = (attr[1] >> 10) & 511, n = depth == 0 ? 16 : 256;
+        uint32_t ck = (attr[1] & 0xfffff) | ((uint32_t)depth << 20);
+        auto it = pal_crcs.find(ck);
+        if (it != pal_crcs.end()) pal = it->second;
+        else {
+            uint16_t row[256];
+            for (int i = 0; i < n; i++) row[i] = cur_vram[cy * 1024 + ((cx + i) & 1023)];
+            pal = pal_crcs[ck] = texpack::crc32(0, row, (size_t)n * 2);
+        }
+    }
+    texpack::Placed at;
+    if (!texpack::lookup(up->crc, pal, up->w * ppp, at)) {
+        if (texpack::has(up->crc, pal)) st.hd_wait++;
+        else st.hd_none++;
+        return;
+    }
+    st.hd_prims++;
+    uint32_t sc = (uint32_t)std::min(65535.0f, at.scale * 256.0f + 0.5f);
+    hd[0] = at.x | ((uint32_t)at.y << 16);
+    hd[1] = at.slice | (1u << 8) | (sc << 16);
+    hd[2] = (uint32_t)(uint16_t)(int16_t)((tx - up->x) * ppp) | ((uint32_t)(uint16_t)(int16_t)(ty - up->y) << 16);
+    hd[3] = (uint32_t)(up->w * ppp) | ((uint32_t)up->h << 16);
+}
+
 const char *emit_tag = "";
 // extra depth pull of each corner of the primitive being emitted (metres; added to depth_bias)
 static float emit_vbias[4] = {0, 0, 0, 0};
@@ -342,8 +447,9 @@ void emit_prim(std::vector<Vtx> &out, std::vector<Batch> &batches, const CapPrim
                    emit_tag, p.tpage & 0x1ff, p.clut, p.node, p.nv, dy, dh, pos[0][0], pos[0][1], pos[0][2], pos[1][0],
                    pos[1][1], pos[1][2], pos[2][0], pos[2][1], pos[2][2]);
     }
-    uint32_t attr[4];
+    uint32_t attr[4], hd[4];
     prim_attrs(p, attr);
+    hd_attrs(p, attr, hd);
     static const int tri_idx[6] = {0, 1, 2, 1, 2, 3};
     int n = (p.nv == 4) ? 6 : 3;
     uint32_t first = (uint32_t)out.size();
@@ -356,6 +462,7 @@ void emit_prim(std::vector<Vtx> &out, std::vector<Batch> &batches, const CapPrim
         v.r = cv.r; v.g = cv.g; v.b = cv.b; v.a = 255;
         if (!p.gouraud) { v.r = p.v[0].r; v.g = p.v[0].g; v.b = p.v[0].b; }
         memcpy(v.attr, attr, sizeof attr);
+        memcpy(v.hd, hd, sizeof hd);
         v.depth_bias = depth_bias + emit_vbias[i];
         out.push_back(v);
     }
@@ -390,6 +497,7 @@ bool init(ID3D11Device *d, ID3D11DeviceContext *c) {
     dev->CreateTexture2D(&td, nullptr, &vram_tex);
     dev->CreateShaderResourceView(vram_tex, nullptr, &vram_srv);
     make_hud_target(320, 240);
+    texpack::init(dev, ctx);
     return true;
 }
 
@@ -557,6 +665,7 @@ static void update_sky_memory(const CapFrame &fr, const Proj &pj, bool is3d) {
 }
 
 bool update(const CapFrame &fr, const uint16_t *vram) {
+    texpack::pump();
     D3D11_BOX top = {0, 0, 0, 1024, 512, 1};
     ctx->UpdateSubresource(vram_tex, 0, &top, vram, 1024 * 2, 0);
     if (!fr.atlas.empty()) {
@@ -569,6 +678,7 @@ bool update(const CapFrame &fr, const uint16_t *vram) {
     fresh_sky.clear();
     hud_v.clear(); hud_b.clear();
     st = Stats();
+    hd_frame(fr, vram);
     have_backdrop = false;
     anchors.clear();
     if (++shape_frame % 64 == 0)  // forget sprites not seen for a while
@@ -1071,6 +1181,10 @@ void set_common(const Mat4 &mvp, uint32_t pass, bool srgb) {
     ctx->PSSetShader(ps, nullptr, 0);
     ctx->PSSetConstantBuffers(0, 1, &cbuf);
     ctx->PSSetShaderResources(0, 1, &vram_srv);
+    ID3D11ShaderResourceView *hsrv = texpack::atlas_srv();
+    ID3D11SamplerState *hsmp = texpack::sampler();
+    ctx->PSSetShaderResources(1, 1, &hsrv);
+    ctx->PSSetSamplers(0, 1, &hsmp);
     ctx->RSSetState(raster);
 }
 

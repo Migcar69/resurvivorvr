@@ -27,15 +27,46 @@ static uint32_t crc32_update(uint32_t crc, const void *data, size_t n) {
     for (size_t i = 0; i < n; i++) crc = table[(crc ^ b[i]) & 0xff] ^ (crc >> 8);
     return ~crc;
 }
+// Texture-pack tracker: the uploads still intact in VRAM. A later upload, fill or VRAM copy over one forgets it
+// (one-row uploads - palettes - leave taller ones alone: a CLUT stored inside a texture's rows does not change it).
+// The GPU drawing over one forgets it too (the game draws its heart monitor into a texture it uploaded once): each
+// 16 x 16 cell of VRAM under an upload is marked, and a pixel drawn in a marked cell checks the uploads there.
+static std::vector<TexUpload> tex_ups;
+static u8 tex_cell[32 * 64];
+static void tex_cells() {
+    memset(tex_cell, 0, sizeof tex_cell);
+    for (const TexUpload &t : tex_ups)
+        for (int cy = t.y >> 4; cy <= (t.y + t.h - 1) >> 4 && cy < 32; cy++)
+            for (int cx = t.x >> 4; cx <= (t.x + t.w - 1) >> 4 && cx < 64; cx++) tex_cell[cy * 64 + cx] = 1;
+}
+static void tex_forget(int x, int y, int w, int h, bool palette_row) {
+    size_t n = tex_ups.size();
+    tex_ups.erase(std::remove_if(tex_ups.begin(), tex_ups.end(),
+                                 [&](const TexUpload &t) {
+                                     if (palette_row && t.h > 1) return false;
+                                     return x < t.x + t.w && t.x < x + w && y < t.y + t.h && t.y < y + h;
+                                 }),
+                  tex_ups.end());
+    if (tex_ups.size() != n) tex_cells();
+}
+static void tex_drawn(int x, int y) {
+    tex_forget(x, y, 1, 1, false);
+    // (no upload at that pixel: the cell keeps its mark until the next change; checking again is cheap enough)
+}
+const std::vector<TexUpload> &gpu_tex_uploads() { return tex_ups; }
 static void vram_upload_done(int x, int y, int w, int h) {
-    static const bool log_on = getenv("PSXVR_UPLOADLOG") != nullptr;
-    if (!log_on) return;
     uint32_t crc = 0;
     u16 row[1024];
     for (int j = 0; j < h; j++) {
         for (int i = 0; i < w; i++) row[i] = vram[((y + j) & 511) * 1024 + ((x + i) & 1023)];
         crc = crc32_update(crc, row, (size_t)w * 2);
     }
+    tex_forget(x, y, w, h, h == 1);
+    if (x + w <= 1024 && y + h <= 512) tex_ups.push_back({(s16)x, (s16)y, (s16)w, (s16)h, crc});
+    if (tex_ups.size() > 4096) tex_ups.erase(tex_ups.begin(), tex_ups.begin() + 1024);  // (never in practice)
+    tex_cells();
+    static const bool log_on = getenv("PSXVR_UPLOADLOG") != nullptr;
+    if (!log_on) return;
     static FILE *f = fopen("vram_uploads.txt", "a");
     if (f) fprintf(f, "%d %d %d %d %x\n", x, y, w, h, crc), fflush(f);
 }
@@ -123,6 +154,7 @@ static inline u16 blend(u16 back, u16 front, int mode) {
 static inline void plot(int x, int y, int r, int g, int b, int texel, bool semi, bool raw, bool dither) {
     u16 *dst = &vram[y * 1024 + x];
     if (G.mask_check && (*dst & 0x8000)) return;
+    if (tex_cell[((y >> 4) << 6) | (x >> 4)]) tex_drawn(x, y);
     u16 out;
     bool st = semi;
     if (texel >= 0) {
@@ -360,6 +392,7 @@ static void exec_cmd(const u32 *c, int len) {
         u32 col = c[0];
         u16 p = (u16)(((col >> 3) & 31) | (((col >> 11) & 31) << 5) | (((col >> 19) & 31) << 10));
         capture_vram_write(x, y, w, h);
+        tex_forget(x, y, w, h, false);
         for (int yy = 0; yy < h; yy++)
             for (int xx = 0; xx < w; xx++) vram[((y + yy) & 511) * 1024 + ((x + xx) & 1023)] = p;
         return;
@@ -386,6 +419,7 @@ static void exec_cmd(const u32 *c, int len) {
         if (!w) w = 0x400;
         if (!h) h = 0x200;
         capture_vram_write(dx, dy, w, h);
+        tex_forget(dx, dy, w, h, false);
         std::vector<u16> tmp((size_t)w * h);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) tmp[y * w + x] = vram[((sy + y) & 511) * 1024 + ((sx + x) & 1023)];
@@ -583,5 +617,26 @@ DisplayInfo gpu_display() {
 
 
 void st_gpu(StateIO &s) { s.pod(vram); s.pod(G); }
+// The texture-pack tracker, at the end of the state file (states saved before it have none: the uploads are learnt
+// again from the next room's)
+void st_gpu_tex(StateIO &s) {
+    if (s.saving) {
+        u32 magic = 0x31555854;  // "TXU1"
+        s.pod(magic);
+        s.vec(tex_ups);
+        return;
+    }
+    tex_ups.clear();
+    tex_cells();
+    if (!s.ok) return;
+    u32 magic = 0;
+    if (fread(&magic, 4, 1, s.f) != 1 || magic != 0x31555854) return;
+    u32 n = 0;
+    if (fread(&n, 4, 1, s.f) != 1 || n > 65536) return;
+    std::vector<TexUpload> v(n);
+    if (n && fread(v.data(), sizeof(TexUpload), n, s.f) != n) return;
+    tex_ups.swap(v);
+    tex_cells();
+}
 
 }  // namespace psx

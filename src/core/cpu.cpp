@@ -527,6 +527,7 @@ static bool state_io(const char *path, bool saving) {
     s.pod(magic);
     if (magic != STATE_MAGIC) { fclose(s.f); return false; }
     st_cpu(s); st_hw(s); st_gpu(s); st_spu(s); st_cdrom(s); st_mdec(s); st_pad(s); st_bios(s); st_memcard(s);
+    st_gpu_tex(s);
     (void)size;
     fclose(s.f);
     return s.ok;

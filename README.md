@@ -62,6 +62,7 @@ Open them with **X** in a menu. They are saved in `vr_options.ini`.
 | Game HUD | on / off (weapon, bullets and condition on a panel low in the view) |
 | HUD distance | normal / near / far |
 | Headshot visual feedback | off / on (a zombie killed by the critical shot loses its head, with a burst of blood) |
+| HD textures (texture pack) | on / off (shows NO PACK when there is no pack, see below) |
 | Load save | A opens the saves made with the right stick click: a grid of their pictures, newest first, 15 a page (the stick chooses, A loads, B goes back) |
 
 ## The weapons in your hand
@@ -74,6 +75,16 @@ shaped for this program and coloured, at start, with the game's own picture of i
 Weapons already in your inventory when you load a memory card save keep the generic look until their model is seen.
 The Custom Magnum is made from the Magnum's model with a longer barrel; the Rocket Launcher, which has no model in the
 game, is held as a bazooka made for this program.
+
+## HD textures (optional)
+
+Texture packs made for the **Beetle PSX HW** emulator (files named `<texture>-<palette>.png`) work too: put the pack's
+pictures in a folder named **`HDtextures`** next to the program (directly, or with the pack's own folder inside it as
+it comes out of its archive). The game's textures are then drawn with the pack's pictures, in the world, on characters
+and on the HUD; the option *HD textures* turns them off and on. Pictures are loaded in the background when they are
+first needed, so a room's HD textures appear a moment after you enter it. Saves made with this version remember which
+textures are on screen; older saves show the original textures until the next door.
+No pack is included: download one yourself (for example Leigiboy's pack for Resident Evil Survivor (USA)).
 
 ## Desktop window
 

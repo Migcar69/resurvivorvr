@@ -42,8 +42,16 @@ struct CapPrim {
 // Atlas for frozen texels: 1024x512 (only x 256.. / y 256.. used, so the base minus the UV origin stays >= 0)
 constexpr int ATLAS_W = 1024, ATLAS_H = 512, ATLAS_X0 = 256, ATLAS_Y0 = 256;
 
+// A CPU -> VRAM upload still intact in VRAM: its place (16-bit words) and the CRC32 of its rows (zlib's, over the
+// words row by row), the texture key of Beetle PSX HW texture packs (<crc>-<palette crc>.png).
+struct TexUpload {
+    s16 x, y, w, h;
+    u32 crc;
+};
+
 struct CapFrame {
     std::vector<CapPrim> prims;
+    std::vector<TexUpload> tex_uploads;  // the uploads intact when the frame was shown (newest last)
     s32 gte_ofx = 0, gte_ofy = 0, gte_h = 1;  // projection used by the game (GTE OFX/OFY in 16.16, H)
     s32 gte_h_game = 1;  // H the game asked for (sprite sizes are computed with it even when H is overridden)
     int disp_x = 0, disp_y = 0, disp_w = 320, disp_h = 240;

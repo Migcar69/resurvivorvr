@@ -377,6 +377,7 @@ void capture_flip(int dx, int dy, int w, int h) {
     g_cap_building.gte_h_game = g_gte_h_game ? g_gte_h_game : g_cap_building.gte_h;
     g_cap_building.number = ++g_cap_frames;
     g_vframe = (u32)g_cap_frames;
+    g_cap_building.tex_uploads = gpu_tex_uploads();
     std::swap(g_cap_done, g_cap_building);
     g_cap_node = 0;
     g_cap_building.prims.clear();

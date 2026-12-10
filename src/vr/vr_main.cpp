@@ -29,6 +29,7 @@
 #include "../core/capture.h"
 #include "../core/state.h"
 #include "scene.h"
+#include "texpack.h"
 #include "../game/game.h"
 #include "vr_hands.h"
 #include "vr_glove.h"
@@ -523,6 +524,7 @@ struct VrOptions {
     bool hud = true;       // the game's HUD (weapon, bullets, condition) on a panel below the view
     int hud_dist = 1;      // 0 near (1.0 m), 1 normal (1.3 m), 2 far (1.8 m)
     bool headshot = false; // the headshot's extra effects (head off, blood, louder sound); off = the original game
+    bool hd_textures = true; // a texture pack's pictures in place of the game's textures (when a pack is there)
     void load() {
         if (FILE *f = fopen("vr_options.ini", "r")) {
             char line[128];
@@ -534,14 +536,15 @@ struct VrOptions {
                 else if (sscanf(line, "hud=%d", &v) == 1) hud = v != 0;
                 else if (sscanf(line, "hud_dist=%d", &v) == 1) hud_dist = std::max(0, std::min(2, v));
                 else if (sscanf(line, "headshot=%d", &v) == 1) headshot = v != 0;
+                else if (sscanf(line, "hd_textures=%d", &v) == 1) hd_textures = v != 0;
             }
             fclose(f);
         }
     }
     void save() const {
         if (FILE *f = fopen("vr_options.ini", "w")) {
-            fprintf(f, "pistol_hand=%d\nlaser=%d\nturn=%d\nhud=%d\nhud_dist=%d\nheadshot=%d\n", pistol_hand, laser ? 1 : 0,
-                    turn, hud ? 1 : 0, hud_dist, headshot ? 1 : 0);
+            fprintf(f, "pistol_hand=%d\nlaser=%d\nturn=%d\nhud=%d\nhud_dist=%d\nheadshot=%d\nhd_textures=%d\n", pistol_hand,
+                    laser ? 1 : 0, turn, hud ? 1 : 0, hud_dist, headshot ? 1 : 0, hd_textures ? 1 : 0);
             fclose(f);
         }
     }
@@ -922,6 +925,7 @@ struct EmuOut {
     unsigned shots = 0;           // shots sent to the game (VR: recoil vibration)
     float player_heading = 0;
     bool in_control = false;
+    bool message = false;  // a message in the 3D view (the game's HUD flag off while in control): it waits for a key
     int weapon = 0;               // equipped weapon (game::equipped_weapon)
     bool lob = false;             // the grenade gun: its grenade's start (game world), speed (a logic step), offset
     float lob_origin[3] = {0, 0, 0}, lob_speed = 0, lob_start = 0;
@@ -1304,6 +1308,7 @@ void emu_thread_main() {
             o.shots = shots;
             o.player_heading = game::player_heading();
             o.in_control = control;
+            o.message = control && !game::hud_flag();
             o.weapon = game::equipped_weapon();
             o.lob = game::lob_info(o.lob_origin, o.lob_speed, o.lob_start, o.lob_across);
             o.slow_play = slow_play;
@@ -1440,6 +1445,7 @@ int vr_main(int, char **) {
     VrOptions opt;
     opt.load();
     game::set_headshot(opt.headshot);
+    texpack::set_enabled(opt.hd_textures);
     TextPanel menu_panel, hint_panel;
     SaveGrid save_grid;                // the saves to load, as pictures (opened from the VR options' "Load save")
     bool grid_open = false;
@@ -1703,9 +1709,9 @@ int vr_main(int, char **) {
             } else if (vr_menu_open) {
                 if (pressed[B_X] || pressed[B_B]) vr_menu_open = false, menu_swallow = 12;
 #ifdef PSXVR_DEV
-                const int N = 8, LOAD_LINE = 7;  // (development: also "save a state for analysis")
+                const int N = 9, LOAD_LINE = 8;  // (development: also "save a state for analysis")
 #else
-                const int N = 7, LOAD_LINE = 6;  // (saves: the right stick's click saves, this line loads)
+                const int N = 8, LOAD_LINE = 7;  // (saves: the right stick's click saves, this line loads)
 #endif
                 if (step) menu_sel = (menu_sel - step + N) % N;  // stick up = previous line
                 int change = pressed[B_A] ? 1 : xstep;
@@ -1716,8 +1722,10 @@ int vr_main(int, char **) {
                     if (menu_sel == 3) opt.hud = !opt.hud;
                     if (menu_sel == 4) opt.hud_dist = pressed[B_A] ? (opt.hud_dist + 1) % 3 : std::max(0, std::min(2, opt.hud_dist + change));
                     if (menu_sel == 5) opt.headshot = !opt.headshot, game::set_headshot(opt.headshot);
+                    if (menu_sel == 6 && texpack::available())
+                        opt.hd_textures = !opt.hd_textures, texpack::set_enabled(opt.hd_textures);
 #ifdef PSXVR_DEV
-                    if (menu_sel == 6 && pressed[B_A]) snap_request = true;
+                    if (menu_sel == 7 && pressed[B_A]) snap_request = true;
 #endif
                     if (menu_sel == LOAD_LINE && pressed[B_A]) {
                         // the grid of saves, with their pictures (the newest first)
@@ -1739,13 +1747,15 @@ int vr_main(int, char **) {
                     std::string(menu_sel == 3 ? ">" : "") + "Game HUD\t" + (opt.hud ? "ON" : "OFF"),
                     std::string(menu_sel == 4 ? ">" : "") + "HUD distance\t" + dist_names[opt.hud_dist],
                     std::string(menu_sel == 5 ? ">" : "") + "Headshot visual feedback\t" + (opt.headshot ? "ON" : "OFF"),
+                    std::string(menu_sel == 6 ? ">" : "") + "HD textures (texture pack)\t" +
+                        (!texpack::available() ? "NO PACK" : opt.hd_textures ? "ON" : "OFF"),
                 };
 #ifdef PSXVR_DEV
-                const int load_line = 7;
-                lines.push_back(std::string(menu_sel == 6 ? ">" : "") + "Save state for analysis\t" +
+                const int load_line = 8;
+                lines.push_back(std::string(menu_sel == 7 ? ">" : "") + "Save state for analysis\t" +
                                 (snap_name.empty() ? "A" : snap_name));
 #else
-                const int load_line = 6;
+                const int load_line = 7;
 #endif
                 lines.push_back(std::string(menu_sel == load_line ? ">" : "") + "Load save\t" +
                                 (load_list.empty() ? std::string("NONE") : std::to_string(load_list.size()) + "  >"));
@@ -2238,7 +2248,8 @@ int vr_main(int, char **) {
                         scene::draw_world(mul(view_proj, s2l), srgb);
                         if (blur_on) ghost_apply(slot, rtv, ghost_keep);
                         // (the desktop window, slot 3, draws the HUD itself: flat, at the headset's proportions)
-                        if (hud_srv && opt.hud && slot != 3) draw_quad(mul(view_proj, hud_model), hud_srv, true);
+                        // (with the HUD off, a message in the 3D view - "This is a used projector..." - still shows)
+                        if (hud_srv && (opt.hud || eo.message) && slot != 3) draw_quad(mul(view_proj, hud_model), hud_srv, true);
                         // cut-scene bands (test): black above and below the gaze, fixed to the head, a window of about
                         // +-30 degrees between them, as a film's letterbox: the player sees at once it is a scene
                         if (cine_on && black_srv()) {
@@ -2323,7 +2334,7 @@ int vr_main(int, char **) {
                         // out of the whole width both eyes see; the window's 16:9 view is much shorter, so the same
                         // panel in 3D filled its lower part. Here it is drawn flat, as wide a share of the window as of
                         // the eyes' view, at the bottom in the middle (HUD option on).
-                        if (hud_srv && opt.hud) {
+                        if (hud_srv && (opt.hud || eo.message)) {
                             float aspect = mirror.w / (float)mirror.h;
                             float hw = 0.98f / std::max(0.5f, eyes_w);  // half width in the window (clip units)
                             float hh = hw * 0.75f * aspect;

@@ -20,6 +20,7 @@ void set_view_abs(float yaw, float pitch_up);
 // The player controls the game with the eye camera (false in cut-scenes, menus): the absolute view applies only then;
 // a scripted camera is looked around relative to the head yaw it took over with.
 bool in_control();
+bool hud_flag();  // the game's HUD is up (off: scenes, messages in the 3D view)
 // The opening (the hero waking up, blurred, before the HUD appears): the camera is the player's eyes but the game drives
 // it; handled as a scripted camera (not in control), the head looks around it.
 bool scripted_pov();

@@ -129,6 +129,8 @@ u32 gpu_read();
 u32 gpu_stat();
 void gpu_vblank();
 u16 *gpu_vram();
+struct TexUpload;
+const std::vector<TexUpload> &gpu_tex_uploads();  // CPU -> VRAM uploads still intact (texture packs)
 struct DisplayInfo { int x, y, w, h; bool rgb24; bool enabled; };
 DisplayInfo gpu_display();
 

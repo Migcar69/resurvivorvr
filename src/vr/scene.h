@@ -19,6 +19,7 @@ struct Stats {
     int anchored = 0, fitted = 0;  // sprites placed at their exact ground point vs. estimated depth
     int hud_objects = 0;           // object-page sprites sent to the 2D overlay
     int decals = 0;                // polygons drawn over a coplanar earlier one (pulled forward in depth)
+    int hd_prims = 0, hd_wait = 0, hd_none = 0;  // texture pack: drawn with a picture / its picture loading / none
 };
 
 bool init(ID3D11Device *dev, ID3D11DeviceContext *ctx);

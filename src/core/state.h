@@ -42,6 +42,7 @@ void st_bios(StateIO &s);
 void st_cdrom(StateIO &s);
 void st_hw(StateIO &s);
 void st_gpu(StateIO &s);
+void st_gpu_tex(StateIO &s);
 void st_spu(StateIO &s);
 void st_mdec(StateIO &s);
 void st_pad(StateIO &s);

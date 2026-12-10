@@ -280,6 +280,13 @@ static void preview_3d(const char *prefix) {
     bool is3d = false;
     for (int k = 0; k < 20; k++) is3d = scene::update(g_cap_done, gpu_vram());
     printf("scene update: %.2f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu0).count() / 20);
+    // texture pack: wait for the pictures of this frame (decoded in the background)
+    for (int k = 0; k < 400 && scene::stats().hd_wait > 0; k++) {
+        Sleep(15);
+        is3d = scene::update(g_cap_done, gpu_vram());
+    }
+    printf("texture pack: %d primitives with a picture, %d waiting, %d without (uploads tracked %zu)\n",
+           scene::stats().hd_prims, scene::stats().hd_wait, scene::stats().hd_none, g_cap_done.tex_uploads.size());
     {
         char hn[512];
         snprintf(hn, sizeof hn, "%s_hud.bmp", prefix);
