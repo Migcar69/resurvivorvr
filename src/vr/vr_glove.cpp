@@ -9,8 +9,10 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#ifndef __ANDROID__  // (Quest: no WIC - SteamVR's glove textures are not loaded there)
 #include <wincodec.h>
 #include <shlwapi.h>
+#endif
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -24,8 +26,10 @@
 
 #include "../core/psx.h"
 
+#ifndef __ANDROID__
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "shlwapi.lib")
+#endif
 
 namespace vrglove {
 
@@ -226,6 +230,9 @@ std::string steamvr_dir() {
     return "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR";
 }
 
+#ifdef __ANDROID__
+ID3D11ShaderResourceView *decode_image(const uint8_t *, size_t, int) { return nullptr; }
+#else
 ID3D11ShaderResourceView *decode_image(const uint8_t *data, size_t size, int max_side) {
     static IWICImagingFactory *wic = nullptr;
     if (!wic) {
@@ -277,6 +284,7 @@ ID3D11ShaderResourceView *decode_image(const uint8_t *data, size_t size, int max
     st->Release();
     return srv;
 }
+#endif
 
 float side_of(const Glove &g) { return g.right ? 1.0f : -1.0f; }
 

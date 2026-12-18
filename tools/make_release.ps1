@@ -30,3 +30,23 @@ Get-ChildItem -Recurse $out | Where-Object { -not $_.PSIsContainer } | ForEach-O
     "{0,10:N0}  {1}" -f $_.Length, $_.FullName.Substring($out.Length + 1)
 }
 "-> $zip ({0:N1} MB)" -f ((Get-Item $zip).Length / 1MB)
+
+# Meta Quest 3 (standalone): the APK (android\build_apk.sh release, Android SDK + NDK, Git Bash) with its installer
+# (Git Bash: the plain "bash" can be WSL's)
+$gitbash = Join-Path $env:ProgramFiles "Git\bin\bash.exe"
+if (-not (Test-Path $gitbash)) { throw "Git Bash not found ($gitbash)" }
+& $gitbash android/build_apk.sh release | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Quest build failed" }
+$qname = "resurvivorvr-quest-$Version"
+$qout = Join-Path $root "dist\$qname"
+if (Test-Path $qout) { Remove-Item -Recurse -Force $qout }
+New-Item -ItemType Directory -Force "$qout\licenses" | Out-Null
+Copy-Item android\resvr-quest-release.apk "$qout\resurvivorvr-quest-$Version.apk"
+Copy-Item "android\Install on Quest.bat", README.md, LICENSE $qout
+Copy-Item third_party\openxr_android\aar\META-INF\LICENSE "$qout\licenses\OpenXR-loader-LICENSE.txt"
+$bad = Get-ChildItem -Recurse $qout | Where-Object { $_.Extension -in ".bin", ".cue", ".iso", ".st", ".mcd", ".img", ".chd" }
+if ($bad) { throw "game files in the Quest release: $($bad.Name -join ', ')" }
+$qzip = Join-Path $root "dist\$qname.zip"
+if (Test-Path $qzip) { Remove-Item -Force $qzip }
+Compress-Archive -Path "$qout\*" -DestinationPath $qzip
+"-> $qzip ({0:N1} MB)" -f ((Get-Item $qzip).Length / 1MB)

@@ -20,6 +20,9 @@ you look, aim and shoot with your hand. Story, enemies, damage and rules are the
 
 No PlayStation BIOS is needed.
 
+A **standalone version for Meta Quest 3** (no PC needed while playing) is also available: see
+[Meta Quest 3 (standalone)](#meta-quest-3-standalone).
+
 ## Installation
 
 1. Download the zip from the [Releases](../../releases) page and extract it to a folder.
@@ -85,6 +88,28 @@ and on the HUD; the option *HD textures* turns them off and on. Pictures are loa
 first needed, so a room's HD textures appear a moment after you enter it. Saves made with this version remember which
 textures are on screen; older saves show the original textures until the next door.
 No pack is included: download one yourself (for example Leigiboy's pack for Resident Evil Survivor (USA)).
+
+## Meta Quest 3 (standalone)
+
+The same game runs on the headset itself, without a PC: download `resurvivorvr-quest-<version>.zip` from the
+[Releases](../../releases) page.
+
+> **Beta**: unlike the PC version, the Quest version has **not been tested with a complete playthrough** yet. If you
+> run into problems (crashes, graphics or controls not working, a place where you get stuck), please report them in
+> the [Issues](../../issues) page, with the file `psxvr.log` from the app's folder if you can.
+
+You need the same American disc image (`.cue` + `.bin`). To install, with the Quest in **developer mode** and
+connected to the PC by USB (allow USB debugging in the headset when asked):
+
+1. Extract the zip to a folder and copy your `.cue` and `.bin` into it (and an `HDtextures` folder too, if you want
+   the HD textures).
+2. Run **`Install on Quest.bat`**: it installs the app and copies the disc (and `HDtextures`) to the headset. It
+   needs `adb`, which comes with SideQuest or with Android's platform-tools.
+3. On the Quest: **Library → Unknown Sources → Resident Evil Survivor VR**.
+
+The app's files (disc, memory card, saves, options, `psxvr.log`) are in `Android/data/com.resvr.quest/files` on the
+headset. Controls and VR options are the same as on the PC; the hands are not drawn (only the weapon).
+Tested on Quest 3; Quest 3S, Quest 2 and Quest Pro may work but have not been tried.
 
 ## Desktop window
 

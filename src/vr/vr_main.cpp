@@ -10,8 +10,14 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
+#ifdef __ANDROID__  // Quest: OpenXR over OpenGL ES (Direct3D 11 is src/android's layer over it)
+#include <GLES3/gl32.h>
+#include <unistd.h>
+#include "quest.h"
+#else
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
+#endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <algorithm>
@@ -649,7 +655,7 @@ struct SaveGrid {
     HBITMAP thumb(const std::string &st_name) {
         auto it = thumbs.find(st_name);
         if (it != thumbs.end()) return it->second;
-        std::string bmp = "states\\" + st_name.substr(0, st_name.size() - 3) + ".bmp";
+        std::string bmp = "states/" + st_name.substr(0, st_name.size() - 3) + ".bmp";
         HBITMAP b = (HBITMAP)LoadImageA(nullptr, bmp.c_str(), IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
         thumbs[st_name] = b;
         return b;
@@ -776,6 +782,18 @@ void save_grid_preview_impl(const char *spec) {
 // desktop height, its own view from the head as wide as both eyes together. Closing it ends the game.
 // RESVR_NO_WINDOW=1: none.
 bool g_mirror_closed = false;
+#ifdef __ANDROID__  // (Quest: no desktop window)
+struct Mirror {
+    HWND wnd = nullptr;
+    struct NoSwap { void Present(int, int) {} } *sc = nullptr;
+    ID3D11RenderTargetView *rtv = nullptr;
+    ID3D11DepthStencilView *dsv = nullptr;
+    int w = 0, h = 0;
+    bool ready() const { return false; }
+    bool create(ID3D11Device *, IDXGIFactory1 *, bool) { return false; }
+    void fit(ID3D11Device *) {}
+};
+#else
 LRESULT CALLBACK mirror_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_CLOSE) { g_mirror_closed = true; return 0; }
     return DefWindowProcA(w, m, wp, lp);
@@ -855,6 +873,7 @@ struct Mirror {
         }
     }
 };
+#endif
 
 struct SwapImage {
     ID3D11Texture2D *tex;
@@ -925,6 +944,7 @@ struct EmuOut {
     unsigned shots = 0;           // shots sent to the game (VR: recoil vibration)
     float player_heading = 0;
     bool in_control = false;
+    bool demo = false;     // the attract-mode demo is playing: shown as the game's camera, without the scene bands
     bool message = false;  // a message in the 3D view (the game's HUD flag off while in control): it waits for a key
     int weapon = 0;               // equipped weapon (game::equipped_weapon)
     bool lob = false;             // the grenade gun: its grenade's start (game world), speed (a logic step), offset
@@ -1190,7 +1210,7 @@ void emu_thread_main() {
             if (false) {  // (the crash recorder: development only)
 #endif
                 CreateDirectoryA("states", nullptr);
-                CreateDirectoryA("states\\ring", nullptr);
+                CreateDirectoryA("states/ring", nullptr);  // (forward slash: also a folder on the Quest)
                 char nm[64];
                 snprintf(nm, sizeof nm, "states/ring/ring_%d.st", ring_slot);
                 ring_ok = psx::state_save(nm) || ring_ok;
@@ -1309,6 +1329,7 @@ void emu_thread_main() {
             o.player_heading = game::player_heading();
             o.in_control = control;
             o.message = control && !game::hud_flag();
+            o.demo = game::demo_active();
             o.weapon = game::equipped_weapon();
             o.lob = game::lob_info(o.lob_origin, o.lob_speed, o.lob_start, o.lob_across);
             o.slow_play = slow_play;
@@ -1327,13 +1348,30 @@ void save_grid_preview(const char *spec) { save_grid_preview_impl(spec); }
 
 int vr_main(int, char **) {
     // ---- instance
+#ifdef __ANDROID__
+    {  // (the Khronos loader on Android needs the VM and the activity first)
+        PFN_xrInitializeLoaderKHR init_loader = nullptr;
+        xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&init_loader);
+        XrLoaderInitInfoAndroidKHR li = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+        li.applicationVM = g_quest.vm;
+        li.applicationContext = g_quest.activity;
+        if (init_loader) init_loader((const XrLoaderInitInfoBaseHeaderKHR *)&li);
+    }
+    const char *exts[] = {XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME};
+    XrInstanceCreateInfoAndroidKHR aci = {XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    aci.applicationVM = g_quest.vm;
+    aci.applicationActivity = g_quest.activity;
+    XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
+    ci.next = &aci;
+#else
     const char *exts[] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
+#endif
     strcpy(ci.applicationInfo.applicationName, "Resident Evil Survivor VR");
     ci.applicationInfo.applicationVersion = 1;
     strcpy(ci.applicationInfo.engineName, "psxvr");
     ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-    ci.enabledExtensionCount = 1;
+    ci.enabledExtensionCount = sizeof exts / sizeof exts[0];
     ci.enabledExtensionNames = exts;
     XrInstance inst;
     XRCHECK(xrCreateInstance(&ci, &inst));
@@ -1348,6 +1386,19 @@ int vr_main(int, char **) {
     XrSystemId sys;
     XRCHECK(xrGetSystem(inst, &sgi, &sys));
 
+#ifdef __ANDROID__
+    // ---- OpenGL ES (the context made by main_android.cpp, current on this thread); Direct3D 11 over it
+    PFN_xrGetOpenGLESGraphicsRequirementsKHR getReq = nullptr;
+    XRCHECK(xrGetInstanceProcAddr(inst, "xrGetOpenGLESGraphicsRequirementsKHR", (PFN_xrVoidFunction *)&getReq));
+    XrGraphicsRequirementsOpenGLESKHR req = {XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
+    XRCHECK(getReq(inst, sys, &req));
+    IDXGIFactory1 *factory = nullptr;
+    d3dgl::init(&dev, &ctx);
+    XrGraphicsBindingOpenGLESAndroidKHR gb = {XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+    gb.display = g_quest.display;
+    gb.config = g_quest.config;
+    gb.context = g_quest.context;
+#else
     // ---- D3D11 device on the headset's adapter
     PFN_xrGetD3D11GraphicsRequirementsKHR getReq = nullptr;
     XRCHECK(xrGetInstanceProcAddr(inst, "xrGetD3D11GraphicsRequirementsKHR", (PFN_xrVoidFunction *)&getReq));
@@ -1372,6 +1423,7 @@ int vr_main(int, char **) {
     // ---- session
     XrGraphicsBindingD3D11KHR gb = {XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
     gb.device = dev;
+#endif
     XrSessionCreateInfo sci = {XR_TYPE_SESSION_CREATE_INFO};
     sci.next = &gb;
     sci.systemId = sys;
@@ -1389,10 +1441,18 @@ int vr_main(int, char **) {
     xrEnumerateSwapchainFormats(sess, 0, &nfmt, nullptr);
     std::vector<int64_t> fmts(nfmt);
     xrEnumerateSwapchainFormats(sess, nfmt, &nfmt, fmts.data());
+#ifdef __ANDROID__
+    int64_t fmt = fmts.empty() ? GL_SRGB8_ALPHA8 : fmts[0];
+    for (int64_t f : fmts)
+        if (f == GL_SRGB8_ALPHA8) { fmt = f; break; }
+    srgb = fmt == GL_SRGB8_ALPHA8;
+    const DXGI_FORMAT eye_fmt = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+#else
     int64_t fmt = fmts.empty() ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : fmts[0];
     for (int64_t f : fmts)
         if (f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) { fmt = f; break; }
     srgb = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+#endif
 
     uint32_t nviews;
     xrEnumerateViewConfigurationViews(inst, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &nviews, nullptr);
@@ -1412,6 +1472,16 @@ int vr_main(int, char **) {
         eyes[e].h = sc.height;
         uint32_t n;
         xrEnumerateSwapchainImages(eyes[e].sc, 0, &n, nullptr);
+#ifdef __ANDROID__
+        std::vector<XrSwapchainImageOpenGLESKHR> imgs(n, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+        xrEnumerateSwapchainImages(eyes[e].sc, n, &n, (XrSwapchainImageBaseHeader *)imgs.data());
+        for (auto &im : imgs) {
+            ID3D11Texture2D *t = d3dgl::wrap_texture(im.image, eyes[e].w, eyes[e].h, eye_fmt, true);
+            ID3D11RenderTargetView *rtv;
+            dev->CreateRenderTargetView(t, nullptr, &rtv);
+            eyes[e].imgs.push_back({t, rtv});
+        }
+#else
         std::vector<XrSwapchainImageD3D11KHR> imgs(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
         xrEnumerateSwapchainImages(eyes[e].sc, n, &n, (XrSwapchainImageBaseHeader *)imgs.data());
         for (auto &im : imgs) {
@@ -1422,6 +1492,7 @@ int vr_main(int, char **) {
             dev->CreateRenderTargetView(im.texture, &rd, &rtv);
             eyes[e].imgs.push_back({im.texture, rtv});
         }
+#endif
         D3D11_TEXTURE2D_DESC dd = {};
         dd.Width = eyes[e].w;
         dd.Height = eyes[e].h;
@@ -2222,7 +2293,7 @@ int vr_main(int, char **) {
                 // HUD: the game's 2D overlay on a panel in front of the camera that drew the frame, ~52 degrees wide,
                 // a little below the horizon (its weapon / bullets / condition bar sits at the bottom of the picture)
                 const float hud_dists[3] = {1.0f, 1.3f, 1.8f};
-                const float hud_dist = hud_dists[opt.hud_dist], hud_half_w = hud_dist * 0.49f, hud_down = 0.10f;
+                const float hud_dist = hud_dists[opt.hud_dist], hud_half_w = hud_dist * 0.49f, hud_down = 0.28f;  // (0.10 rad: too high, in the way - 18 Dec)
                 // the HUD follows the head smoothly (with the frame camera it moved in 25 Hz steps when turning)
                 static float hud_y = 0, hud_p = 0;
                 static bool hud_init = false;
@@ -2250,11 +2321,12 @@ int vr_main(int, char **) {
                         // (the desktop window, slot 3, draws the HUD itself: flat, at the headset's proportions)
                         // (with the HUD off, a message in the 3D view - "This is a used projector..." - still shows)
                         if (hud_srv && (opt.hud || eo.message) && slot != 3) draw_quad(mul(view_proj, hud_model), hud_srv, true);
-                        // cut-scene bands (test): black above and below the gaze, fixed to the head, a window of about
-                        // +-30 degrees between them, as a film's letterbox: the player sees at once it is a scene
-                        if (cine_on && black_srv()) {
+                        // cut-scene bands: black above and below the gaze, fixed to the head, a window of about +-38
+                        // degrees between them (was 30: too much in the way), as a film's letterbox: the player sees
+                        // at once it is a scene. Not in the attract-mode demo.
+                        if (cine_on && !eo.demo && black_srv()) {
                             Mat4 hm = head_mat;
-                            const float dist = 0.5f, edge = dist * 0.58f, h = 1.2f;  // window +-30 degrees
+                            const float dist = 0.5f, edge = dist * 0.78f, h = 1.2f;  // window +-38 degrees
                             for (int b = -1; b <= 1; b += 2) {
                                 Mat4 m = mul(hm, mul(mat_translate(0, b * (edge + h * 0.5f), -dist), mat_scale(2.5f, h * 0.5f, 1)));
                                 draw_quad(mul(view_proj, m), black_srv(), false);

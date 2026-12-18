@@ -574,7 +574,9 @@ void draw(const Mat4 &view_proj, const HandState hands[2], int ray_hand, bool sr
         solid.clear();
         glow.clear();
         for (int h = 0; h < 2; h++)
+#ifndef __ANDROID__  // (Quest: no hands, only the weapon - the simple box hands looked bad, 18 Dec)
             if (hands[h].valid && !vrglove::ready()) build_hand(solid, hands[h], h == 0 ? -1.0f : 1.0f);
+#endif
         for (int h = 0; h < 2; h++)
             if (hands[h].valid && hands[h].pistol && !pistol_model) build_pistol(solid, hands[h]);
         for (int h = 0; h < 2; h++)  // ray_hand 0 / 1: that hand, 2: both; from the muzzle when it holds the pistol

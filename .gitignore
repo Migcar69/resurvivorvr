@@ -16,6 +16,11 @@ src/game/*_model.h
 
 # --- build output ---
 build*/
+android/apk/
+*.apk
+*.idsig
+# (the local key the Quest APK is signed with)
+*.keystore
 dist/
 __pycache__/
 

@@ -3,7 +3,18 @@
 #include "texpack.h"
 
 #include <windows.h>
+#ifdef __ANDROID__  // (Quest: the pictures decoded with stb_image, the folders read with POSIX calls)
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO_FAILURE_STRINGS
+#define STB_IMAGE_IMPLEMENTATION
+#include "../../third_party/stb/stb_image.h"
+#else
 #include <wincodec.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -15,8 +26,10 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef __ANDROID__
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
+#endif
 
 namespace psx { void logf(const char *fmt, ...); }
 
@@ -62,6 +75,17 @@ std::vector<Decoded> done;
 std::vector<std::thread> workers;
 std::atomic<bool> quit{false};
 
+#ifdef __ANDROID__
+typedef void IWICImagingFactory;
+std::string narrow(const std::wstring &w);
+bool decode(IWICImagingFactory *, const std::wstring &path, Decoded &d) {
+    int iw = 0, ih = 0, comp = 0;
+    stbi_uc *data = stbi_load(narrow(path).c_str(), &iw, &ih, &comp, 4);
+    if (!data || iw <= 0 || ih <= 0) { if (data) stbi_image_free(data); return false; }
+    UINT w = (UINT)iw, h = (UINT)ih;
+    std::vector<uint8_t> px(data, data + (size_t)w * h * 4);
+    stbi_image_free(data);
+#else
 bool decode(IWICImagingFactory *wic, const std::wstring &path, Decoded &d) {
     IWICBitmapDecoder *dec = nullptr;
     IWICBitmapFrameDecode *frame = nullptr;
@@ -82,6 +106,7 @@ bool decode(IWICImagingFactory *wic, const std::wstring &path, Decoded &d) {
     if (frame) frame->Release();
     if (dec) dec->Release();
     if (!ok) return false;
+#endif
     // premultiplied alpha: filtering never brings the colour of transparent texels (black) into the edges
     for (size_t i = 0; i < px.size(); i += 4) {
         unsigned a = px[i + 3];
@@ -118,9 +143,14 @@ bool decode(IWICImagingFactory *wic, const std::wstring &path, Decoded &d) {
 }
 
 void worker() {
+#ifdef __ANDROID__
+    int wic_dummy = 0;
+    IWICImagingFactory *wic = &wic_dummy;
+#else
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWICImagingFactory *wic = nullptr;
     CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+#endif
     for (;;) {
         uint64_t key;
         std::wstring path;
@@ -138,10 +168,66 @@ void worker() {
         std::lock_guard<std::mutex> lk(qm);
         done.push_back(std::move(d));
     }
+#ifndef __ANDROID__
     if (wic) wic->Release();
     CoUninitialize();
+#endif
 }
 
+#ifdef __ANDROID__
+std::string narrow(const std::wstring &w) {
+    std::string s;
+    for (wchar_t c : w) s += (char)c;  // (the pack's names are ASCII)
+    return s;
+}
+std::wstring widen(const std::string &s) { return std::wstring(s.begin(), s.end()); }
+bool ends_png(const char *n) {
+    size_t l = strlen(n);
+    return l > 4 && strcasecmp(n + l - 4, ".png") == 0;
+}
+bool has_png(const std::wstring &dir) {
+    DIR *d = opendir(narrow(dir).c_str());
+    if (!d) return false;
+    bool any = false;
+    while (dirent *e = readdir(d))
+        if (ends_png(e->d_name)) { any = true; break; }
+    closedir(d);
+    return any;
+}
+bool find_pictures(const std::wstring &dir, int depth, std::wstring &out) {
+    if (has_png(dir)) { out = dir; return true; }
+    if (depth <= 0) return false;
+    DIR *d = opendir(narrow(dir).c_str());
+    if (!d) return false;
+    std::vector<std::wstring> subs;
+    while (dirent *e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        std::string p = narrow(dir) + "/" + e->d_name;
+        struct stat st;
+        if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) subs.push_back(widen(e->d_name));
+    }
+    closedir(d);
+    for (auto &s : subs)
+        if (find_pictures(dir + L"/" + s, depth - 1, out)) return true;
+    return false;
+}
+void index_pack(const std::wstring &dir) {
+    DIR *d = opendir(narrow(dir).c_str());
+    if (!d) return;
+    std::vector<std::pair<uint32_t, std::wstring>> bare;
+    while (dirent *e = readdir(d)) {
+        if (!ends_png(e->d_name)) continue;
+        unsigned t = 0, p = 0;
+        int n = 0;
+        std::wstring path = dir + L"/" + widen(e->d_name);
+        if (sscanf(e->d_name, "%x-%x.%n", &t, &p, &n) == 2 && n > 0) files[key_of(t, p)] = path;
+        else if (sscanf(e->d_name, "%x.%n", &t, &n) == 1 && n > 0) bare.push_back({t, path});
+    }
+    closedir(d);
+    for (auto &b : bare)
+        if (!files.count(key_of(b.first, 0))) files[key_of(b.first, 0)] = b.second;
+}
+#else
 bool has_png(const std::wstring &dir) {
     WIN32_FIND_DATAW pf;
     HANDLE ph = FindFirstFileW((dir + L"\\*.png").c_str(), &pf);
@@ -192,6 +278,8 @@ void index_pack(const std::wstring &dir) {
         if (!files.count(key_of(b.first, 0))) files[key_of(b.first, 0)] = b.second;
 }
 
+#endif
+
 // a place for a w x h picture; frees the slice used longest ago when the atlas is full
 bool place(int w, int h, Placed &at) {
     int cw = (w + 31) & ~31, ch = (h + 31) & ~31;
@@ -241,6 +329,9 @@ bool init(ID3D11Device *d, ID3D11DeviceContext *c) {
     dev = d, ctx = c;
     if (const char *off = getenv("PSXVR_NOTEXPACK")) { (void)off; return false; }
     std::wstring found;
+#ifdef __ANDROID__
+    bool ok = find_pictures(widen(std::string(".")) + L"/" + FOLDER, 2, found);  // (in the app's files folder)
+#else
     wchar_t exe[MAX_PATH];
     DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring exe_dir(exe, n);
@@ -253,6 +344,7 @@ bool init(ID3D11Device *d, ID3D11DeviceContext *c) {
     bool ok = false;
     for (const std::wstring &base : {exe_dir, std::wstring(cwd), up1, up2})
         if (!ok) ok = find_pictures(base + L"\\" + FOLDER, 2, found);
+#endif
     if (!ok) return false;
     index_pack(found);
     if (files.empty()) return false;

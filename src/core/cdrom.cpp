@@ -1,5 +1,11 @@
 // CD-ROM controller (register level, as driven by PsyQ libcd) with XA-ADPCM and CD-DA audio.
 #include "psx.h"
+#ifndef _WIN32  // (Android: the Quest build)
+#include <strings.h>
+#define _fseeki64 fseeko
+#define _ftelli64 ftello
+#define _stricmp strcasecmp
+#endif
 #include "state.h"
 #include <algorithm>
 #include <cstdio>

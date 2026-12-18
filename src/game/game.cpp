@@ -77,7 +77,13 @@ static void on_mdec_command() {
 }
 static u64 last_view_cycles = 0;  // the view function runs only while the 3D view is drawn (not in scenes / menus)
 // (20 syncs: a long frame - the game busy, or the wide view - must not take the control away for a moment)
-static bool control_fresh() { return in_control_now && M.cycles - last_view_cycles < (u64)CYCLES_PER_FRAME * 20; }
+// The demo (attract mode) plays by itself: its check for a button that ends it (0x800716dc, American disc) runs every
+// frame of it. While it runs the player is not VR's: no heading from the head, no steps from the stick.
+static u64 demo_cycles = 0;
+static bool demo_now() { return demo_cycles && M.cycles - demo_cycles < (u64)CYCLES_PER_FRAME * 20; }
+static bool control_fresh() {
+    return in_control_now && !demo_now() && M.cycles - last_view_cycles < (u64)CYCLES_PER_FRAME * 20;
+}
 static bool control_held = false;  // the player's view, taken once and kept while it stays near the player (on_view_done)
 
 // The game places the player itself when a room is entered (facing away from the door) or a scene ends: then the
@@ -163,7 +169,7 @@ static void on_move_requests() {
     if (want == -80) {
         if (speed_set) set_speed(-80), speed_set = false;
     }
-    if (!walk_req || read8(HUD_ON) == 0 || (s16)read16(WALK_BLOCK) >= 4) return;
+    if (!walk_req || demo_now() || read8(HUD_ON) == 0 || (s16)read16(WALK_BLOCK) >= 4) return;
     if (read8(WALK_FLAG_A) == 0 && read8(WALK_FLAG_B) != 0) return;  // the game skips walking then
     if (want != -80) set_speed(want), speed_set = true;
     // walk (bit 0) or step back (bit 1, the pad's Down: speed +60, its own animation) + "moving" (the walking code
@@ -198,6 +204,7 @@ int equipped_weapon() { return read8(WEAPON); }
 // must not be put back into the loaded RAM; the player's heading is taken from the game again (a placement).
 void on_state_loaded() {
     step_swapped = false;
+    demo_cycles = 0;
     speed_set = false;
     have_pos = false, back_check = false;
     placement = true;
@@ -401,12 +408,14 @@ static void on_view_done() {
     if (spin && view_on) view_yaw += (float)atof(spin) * 0.0174533f;
     // Scripted cameras (cut-scenes, the opening's waking up) are the game's alone: VR does not turn them (the head only
     // looks around the 3D picture they draw, placed in front of where the player looked when the scene began).
-    if (view_on && (in_control_now || !view_abs)) {
+    // (the demo is the game's too: its own camera, though the player's eyes are drawn)
+    bool own_view = in_control_now && !demo_now();
+    if (view_on && (own_view || !view_abs)) {
         // While playing, the eye VR draws from is the player's head point (PLAYER + 0x90: the feet's x / z, the eye's
         // height), not the one recovered from the game's own matrix: the game rounds that matrix and its translation
         // differently, and ~200 m from the map's origin (stage 7) the recovered eye wandered by 2-3 cm as the body
         // followed the head (eyelog: the same head angle, the eye 3 cm up and down) - the world shook with it.
-        if (in_control_now) {
+        if (own_view) {
             s32 hx = (s32)read32(PLAYER + 0x90), hy = (s32)read32(PLAYER + 0x94), hz = (s32)read32(PLAYER + 0x98);
             s32 fx = (s32)read32(PLAYER + 0x18), fy = (s32)read32(PLAYER + 0x1c), fz = (s32)read32(PLAYER + 0x20);
             if (std::abs(hx - fx) < 100 && std::abs(hz - fz) < 100 && hy - fy < -1200 && hy - fy > -2000)
@@ -557,6 +566,7 @@ bool in_control() { return control_fresh(); }
 // The game's HUD flag: 0 also while a message is shown in the 3D view ("This is a used projector..."), which waits
 // for GunCon B
 bool hud_flag() { return read8(HUD_ON) != 0; }
+bool demo_active() { return demo_now(); }
 bool scripted_pov() { return scripted_pov_now && M.cycles - last_view_cycles < (u64)CYCLES_PER_FRAME * 20; }
 void set_body_heading(bool on, float yaw) {
     body_on = on;
@@ -1412,6 +1422,10 @@ void install_capture_hooks() {
         // (0x800716d0: the controller's type; 0x200000 = GunCon -> no check). Here, with a GunCon, any of its buttons
         // pressed (the raw buttons at 0x8006bd82, active low: trigger, A, B) ends it the same way (0x800716f4 on).
         cpu_add_hook(0x800716dc, [] {
+            if (!demo_now()) logf("demo (attract mode): the player is the game's");
+            static const bool dlog = getenv("PSXVR_DEMOLOG") != nullptr;  // development: each frame of the demo
+            if (dlog) logf("demo frame %llu", (unsigned long long)(M.cycles / CYCLES_PER_FRAME));
+            demo_cycles = M.cycles;
             if (M.cpu.r[2] != 0x200000) return;
             u16 raw = read16(0x8006bd82);
             M.cpu.pc = (raw & 0x6008) != 0x6008 ? 0x800716f4 : 0x80071724;  // (bit 3 A, 13 trigger, 14 B)
